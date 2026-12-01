@@ -53,6 +53,7 @@ class Blockchain:
     def __init__(self, filename=CHAIN_FILE):
         self.filename = filename
         self.chain = []
+        self.load_error = None   # chain.json을 읽다가 문제가 생기면 이유를 저장
         if os.path.exists(self.filename):
             self.load()
         else:
@@ -72,15 +73,22 @@ class Blockchain:
         self.save()
         return block
 
-    def is_valid(self):
+    def check(self):
+        """검증. (정상 여부, 메시지, 문제 블록 번호)를 돌려줌"""
+        if self.load_error:
+            return False, self.load_error, None
         for i, block in enumerate(self.chain):
             # ① 내용 조작 확인
             if block.hash != block.calc_hash():
-                return False, f"{i}번 블록 내용이 조작됨"
+                return False, f"{i}번 블록 내용이 조작됨", i
             # ② 연결 확인
             if i > 0 and block.prev_hash != self.chain[i - 1].hash:
-                return False, f"{i}번 블록과 {i-1}번 블록 연결이 끊어짐"
-        return True, "정상"
+                return False, f"{i}번 블록과 {i-1}번 블록 연결이 끊어짐", i
+        return True, "정상", None
+
+    def is_valid(self):
+        ok, msg, _ = self.check()
+        return ok, msg
 
     def save(self):
         with open(self.filename, "w", encoding="utf-8") as f:
@@ -88,8 +96,21 @@ class Blockchain:
                       ensure_ascii=False, indent=2)
 
     def load(self):
-        with open(self.filename, "r", encoding="utf-8") as f:
-            self.chain = [Block.from_dict(d) for d in json.load(f)]
+        try:
+            with open(self.filename, "r", encoding="utf-8") as f:
+                self.chain = [Block.from_dict(d) for d in json.load(f)]
+            if not self.chain:
+                raise ValueError
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+            # 시연 중 chain.json을 고치다 쉼표를 지우는 등 형식이 깨져도 서버가 멈추지 않게
+            self.chain = []
+            self.load_error = "chain.json 파일 형식이 손상됨"
+
+    def reset(self):
+        """제네시스 블록만 남기고 초기화 (리허설·시연용)"""
+        self.load_error = None
+        self.chain = [self.create_genesis()]
+        self.save()
 
     # ---------- 2주차: 조회 함수 ----------
 
@@ -207,24 +228,34 @@ class Blockchain:
         })
         return True, f"입장 허용 ({ticket_id})"
 
+    # ---------- 3주차: 웹 화면용 ----------
+
+    def get_chain_info(self):
+        """웹 화면에 보여 줄 정보를 한 번에 돌려줌 (/chain에서 사용)"""
+        ok, msg, bad_index = self.check()
+        tickets = []
+        if ok:   # 조작된 장부로는 주인을 믿을 수 없으니 정상일 때만 계산
+            for ticket_id in self.get_all_tickets():
+                tickets.append({
+                    "ticket_id": ticket_id,
+                    "owner": self.get_owner(ticket_id),
+                    "used": self.is_used(ticket_id),
+                    "price": self.get_ticket_price(ticket_id),
+                })
+        return {
+            "valid": ok,
+            "message": msg,
+            "bad_index": bad_index,
+            "blocks": [b.to_dict() for b in self.chain],
+            "tickets": tickets,
+            "shows": SHOWS,
+            "users": USERS,
+        }
+
 
 if __name__ == "__main__":
-    # 매번 깨끗하게 테스트하려고 기존 chain.json을 지우고 시작
-    if os.path.exists(CHAIN_FILE):
-        os.remove(CHAIN_FILE)
+    # chain.json을 지우지 않고 현재 상태만 보여 줌 (테스트는 test_blockchain.py에서)
     bc = Blockchain()
-
-    print("1. user1 예매:", bc.issue_ticket("user1", "show1"))
-    print("2. user1→user2 70000원 양도:", bc.transfer_ticket("T1", "user1", "user2", 70000))
-    print("3. user1→user2 50000원 양도:", bc.transfer_ticket("T1", "user1", "user2", 50000))
-    print("   T1 현재 주인:", bc.get_owner("T1"))
-    print("4. user1 입장:", bc.use_ticket("user1"))
-    print("5. user2 입장:", bc.use_ticket("user2"))
-    print("6. user2 다시 입장:", bc.use_ticket("user2"))
-    print("7. 미등록자 입장:", bc.use_ticket("unknown"))
-    print("8. 사용된 티켓 양도:", bc.transfer_ticket("T1", "user2", "user3", 10000))
-
-    print("\n--- 블록 목록 ---")
     for b in bc.chain:
-        print(b.index, b.type, b.data)
+        print(b.index, b.type, b.data, b.hash[:10])
     print("검증 결과:", bc.is_valid()[1])
